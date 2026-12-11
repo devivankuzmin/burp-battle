@@ -44,7 +44,7 @@ const TEXT := {
 		"enter_name": "TOP 10! Type your name and press ENTER",
 		"board_title": "BAR RECORDS",
 		"anon": "Burper",
-		"b_tap": "TAP TO START", "rotate": "Rotate your phone", "tap_info": "Allow the microphone when asked",
+		"b_tap": "TAP TO START", "ios_hint": "iPhone: Share, Add to Home Screen\nthen it opens fullscreen", "rotate": "Rotate your phone", "tap_info": "Allow the microphone when asked",
 		"b_solo": "SOLO", "b_party": "%d players", "b_mic": "Change mic", "b_lang": "Русский",
 		"b_go": "GO!", "b_next": "Next", "b_menu": "Menu",
 		"record": "NEW RECORD!",
@@ -76,7 +76,7 @@ const TEXT := {
 		"enter_name": "ТОП-10! Введи имя и нажми ENTER",
 		"board_title": "РЕКОРДЫ БАРА",
 		"anon": "Рыгун",
-		"b_tap": "НАЖМИ, ЧТОБЫ НАЧАТЬ", "rotate": "Поверни телефон", "tap_info": "Разреши микрофон, когда спросит",
+		"b_tap": "НАЖМИ, ЧТОБЫ НАЧАТЬ", "ios_hint": "iPhone: Поделиться, На экран «Домой»\nи игра откроется на весь экран", "rotate": "Поверни телефон", "tap_info": "Разреши микрофон, когда спросит",
 		"b_solo": "ОДИН", "b_party": "%d игрока", "b_mic": "Микрофон", "b_lang": "English",
 		"b_go": "ПОЕХАЛИ!", "b_next": "Дальше", "b_menu": "Меню",
 		"record": "НОВЫЙ РЕКОРД!",
@@ -130,6 +130,16 @@ var recorded := PackedVector2Array()
 var last_beep := 0
 
 var art := {}                  # textures from res://art
+var stage: Control             # holds all UI, centred on screens wider than 16:9
+var so := Vector2.ZERO         # stage offset
+var crowd: Array = []
+var spawn_timer := 2.0
+var cheer_t := 0.0
+
+const SLOT_X: Array[float] = [98.0, 222.0, 346.0, -26.0, -150.0, 934.0, 1058.0, 1182.0, 1306.0, 1430.0]
+const LOOK_COUNT := 12
+const GROUND := 566.0
+const MAX_CROWD := 8
 var ui_font: SystemFont
 
 # Leaderboard: top BOARD_SIZE solo totals, each {"name": String, "score": int}.
@@ -145,6 +155,7 @@ func _ready() -> void:
 	_build_ui()
 	_load_records()
 	_setup_mic()
+	_spawn_initial()
 	if OS.has_feature("web"):
 		_enter_intro()
 	else:
@@ -155,6 +166,9 @@ func _ready() -> void:
 
 func _build_ui() -> void:
 	_load_art()
+	stage = Control.new()
+	stage.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(stage)
 	ui_font = SystemFont.new()
 	ui_font.font_names = PackedStringArray(["Segoe UI Black", "Arial Black", "Arial"])
 	ui_font.font_weight = 900
@@ -187,13 +201,13 @@ func _build_ui() -> void:
 	name_edit.size = Vector2(400, 56)
 	name_edit.visible = false
 	name_edit.text_submitted.connect(_on_name_entered)
-	add_child(name_edit)
+	stage.add_child(name_edit)
 	button_row = HBoxContainer.new()
 	button_row.position = Vector2(0, 590)
 	button_row.size = Vector2(1280, 58)
 	button_row.alignment = BoxContainer.ALIGNMENT_CENTER
 	button_row.add_theme_constant_override("separation", 14)
-	add_child(button_row)
+	stage.add_child(button_row)
 	sfx = AudioStreamPlayer.new()
 	sfx.playback_type = AudioServer.PLAYBACK_TYPE_STREAM
 	add_child(sfx)
@@ -209,7 +223,7 @@ func _make_label(font_size: int, pos: Vector2) -> Label:
 	label.add_theme_font_size_override("font_size", font_size)
 	label.position = pos
 	label.size = Vector2(1280, font_size * 4)
-	add_child(label)
+	stage.add_child(label)
 	return label
 
 
@@ -236,7 +250,10 @@ func _setup_mic() -> void:
 # ---------- Main loop ----------
 
 func _process(delta: float) -> void:
+	so = ((size - Vector2(1280, 720)) / 2.0).max(Vector2.ZERO).floor()
+	stage.position = so
 	_read_mic(delta)
+	_update_crowd(delta)
 	anim_time += delta
 	_update_hype(delta)
 	_update_buttons()
@@ -300,6 +317,8 @@ func _enter_intro() -> void:
 	state = State.INTRO
 	title_label.text = _t("title")
 	info_label.text = _t("tap_info")
+	if _is_ios() and not _is_standalone():
+		info_label.text += "\n\n" + _t("ios_hint")
 	score_label.text = ""
 
 
@@ -368,6 +387,7 @@ func _enter_result() -> void:
 	score_label.text = _totals_text()
 	# Little fanfare, then the burp played back.
 	_beep([523.0, 659.0, 784.0], 0.12)
+	cheer_t = 3.0 if turn_score >= 60.0 else 1.2
 	get_tree().create_timer(0.5).timeout.connect(_play_replay)
 
 
@@ -384,6 +404,7 @@ func _next_turn() -> void:
 
 func _enter_final() -> void:
 	state = State.FINAL
+	cheer_t = 5.0
 	if player_count == 1:
 		_enter_solo_final()
 		return
@@ -495,6 +516,8 @@ func _press(key: Key) -> void:
 			if key == KEY_SPACE or key == KEY_ENTER:
 				mic_player.play()
 				_beep([660.0, 880.0], 0.08)
+				if OS.has_feature("web") and not _is_ios():
+					DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
 				_enter_menu()
 		State.MENU:
 			if key == KEY_1 or key == KEY_2 or key == KEY_3 or key == KEY_4:
@@ -597,6 +620,19 @@ func _play_replay() -> void:
 
 # ---------- Helpers ----------
 
+func _is_ios() -> bool:
+	if not OS.has_feature("web"):
+		return false
+	return bool(JavaScriptBridge.eval("/iPhone|iPad|iPod/.test(navigator.userAgent)"))
+
+
+func _is_standalone() -> bool:
+	if not OS.has_feature("web"):
+		return false
+	return bool(JavaScriptBridge.eval("(window.navigator.standalone === true) || window.matchMedia('(display-mode: standalone)').matches || window.matchMedia('(display-mode: fullscreen)').matches"))
+
+
+
 func _t(key: String) -> String:
 	return TEXT[lang][key]
 
@@ -652,9 +688,11 @@ func _update_hype(delta: float) -> void:
 
 func _load_art() -> void:
 	var names: Array[String] = ["bg", "counter"]
-	for i in 6:
-		names.append("p%d_idle" % i)
-		names.append("p%d_cheer" % i)
+	for i in LOOK_COUNT:
+		for frame in ["idle", "cheer", "drink", "eat"]:
+			names.append("q%d_%s" % [i, frame])
+	for n in 4:
+		names.append("bowl%d" % n)
 	for i in 4:
 		for mood in ["idle", "ready", "burp"]:
 			names.append("hero%d_%s" % [i, mood])
@@ -688,7 +726,7 @@ func _draw_card() -> void:
 	if name_edit.visible:
 		height += 90
 	draw_style_box(_box(Color(0.10, 0.04, 0.13, 0.86), 24, Color("ff4fa0"), 8),
-		Rect2((size.x - width) / 2.0, 142, width, height))
+		Rect2((1280.0 - width) / 2.0, 142, width, height))
 
 
 func _draw_hero(loud: float) -> void:
@@ -701,7 +739,7 @@ func _draw_hero(loud: float) -> void:
 		mood = "burp"
 	var tex: Texture2D = art["hero%d_%s" % [current_player % 4, mood]]
 	var side := 205.0 + (loud * 55.0 if mood == "burp" else sin(anim_time * 2.5) * 4.0)
-	var center := Vector2(size.x * 0.5, 468)
+	var center := Vector2(640.0, 468)
 	if mood == "burp":
 		center += Vector2(randf_range(-4, 4), randf_range(-3, 3)) * loud
 		for i in 4:
@@ -713,18 +751,145 @@ func _draw_hero(loud: float) -> void:
 	draw_texture_rect(tex, Rect2(center - Vector2(side, side) / 2.0, Vector2(side, side)), false)
 
 
+# ---------- The crowd: people come in, drink, eat beans, swell up and leave ----------
+
+func _slot_taken(slot: int) -> bool:
+	for p in crowd:
+		if p.slot == slot:
+			return true
+	return false
+
+
+func _spawn_patron(slot: int, instant: bool) -> void:
+	var used: Array = []
+	for q in crowd:
+		used.append(q.look)
+	var look := randi() % LOOK_COUNT
+	for i in 20:
+		if look not in used:
+			break
+		look = randi() % LOOK_COUNT
+	var from_left := SLOT_X[slot] < 640.0
+	crowd.append({
+		"slot": slot, "look": look,
+		"x": SLOT_X[slot] if instant else (-380.0 if from_left else 1660.0),
+		"state": "idle" if instant else "walk",
+		"t": randf_range(0.5, 3.0), "full": randf_range(0.0, 0.3) if instant else 0.0,
+		"bowl": 3, "phase": randf() * 6.0,
+	})
+
+
+func _spawn_initial() -> void:
+	for slot in [0, 1, 2, 5, 6, 7]:
+		if randf() < 0.85:
+			_spawn_patron(slot, true)
+
+
+func _update_crowd(delta: float) -> void:
+	cheer_t = maxf(cheer_t - delta, 0.0)
+	spawn_timer -= delta
+	if spawn_timer <= 0.0:
+		spawn_timer = randf_range(3.0, 7.0)
+		if crowd.size() < MAX_CROWD:
+			var free: Array[int] = []
+			for slot in SLOT_X.size():
+				if not _slot_taken(slot):
+					free.append(slot)
+			if not free.is_empty():
+				_spawn_patron(free.pick_random(), false)
+	for p in crowd.duplicate():
+		p.t -= delta
+		match p.state:
+			"walk":
+				var target: float = SLOT_X[p.slot]
+				p.x = move_toward(p.x, target, 200.0 * delta)
+				if is_equal_approx(p.x, target):
+					p.state = "idle"
+					p.t = randf_range(0.8, 2.5)
+			"idle":
+				if p.t <= 0.0:
+					_next_action(p)
+			"drink":
+				if p.t <= 0.0:
+					p.full = minf(p.full + 0.04, 1.0)
+					p.state = "idle"
+					p.t = randf_range(1.0, 3.0)
+			"eat":
+				if p.t <= 0.0:
+					p.bowl = maxi(p.bowl - 1, 0)
+					p.full = minf(p.full + 0.22, 1.0)
+					p.state = "idle"
+					p.t = randf_range(0.8, 2.2)
+			"rumble":
+				if p.t <= 0.0:
+					p.state = "leave"
+			"leave":
+				var out := -420.0 if SLOT_X[p.slot] < 640.0 else 1700.0
+				p.x = move_toward(p.x, out, 220.0 * delta)
+				if is_equal_approx(p.x, out):
+					crowd.erase(p)
+
+
+func _next_action(p: Dictionary) -> void:
+	if p.full >= 1.0:
+		p.state = "rumble"
+		p.t = 1.6
+		return
+	if p.bowl == 0 and randf() < 0.35:
+		p.bowl = 3
+	var r := randf()
+	if p.bowl > 0 and r < 0.45:
+		p.state = "eat"
+		p.t = 3.4
+	elif r < 0.8:
+		p.state = "drink"
+		p.t = 2.2
+	else:
+		p.t = randf_range(1.0, 2.0)
+
+
 func _draw_patrons() -> void:
-	var xs: Array[float] = [98.0, 222.0, 346.0, 934.0, 1058.0, 1182.0]
-	for i in xs.size():
-		var bounce := absf(sin(anim_time * (3.0 + hype * 7.0) + i * 1.7)) * (3.0 + hype * 28.0)
-		var cheer := hype > 0.5
-		var tex: Texture2D = art["p%d_%s" % [i, "cheer" if cheer else "idle"]]
-		var y := 322.0 - bounce + (14.0 if i % 3 == 1 else 0.0)
-		draw_texture_rect(tex, Rect2(xs[i] - 90.0, y, 180, 243), false)
-		if hype > 0.65 and (int(anim_time * 3.0) + i) % 3 == 0:
-			var at := Vector2(xs[i] - 42.0, y - 4.0)
+	for p in crowd:
+		var moving: bool = p.state == "walk" or p.state == "leave"
+		var cheer: bool = (hype > 0.5 or cheer_t > 0.0) and not moving and p.state != "rumble"
+		var frame := "idle"
+		if cheer:
+			frame = "cheer"
+		elif p.state == "drink" or p.state == "eat":
+			frame = p.state
+		var tex: Texture2D = art["q%d_%s" % [p.look, frame]]
+		var full: float = p.full
+		var w: float = 180.0 * (1.0 + 0.32 * full)
+		var h: float = 243.0 * (1.0 + 0.04 * full)
+		var x: float = p.x
+		var lift := sin(anim_time * 2.0 + p.phase) * 1.5
+		var rot := 0.0
+		if moving:
+			lift = absf(sin(anim_time * 11.0 + p.phase)) * 9.0
+			rot = sin(anim_time * 11.0 + p.phase) * 0.07
+		elif cheer:
+			lift = absf(sin(anim_time * (3.0 + hype * 7.0) + p.phase)) * (6.0 + hype * 26.0)
+		elif p.state == "eat":
+			lift = absf(sin(anim_time * 9.0)) * 3.0
+		elif p.state == "rumble":
+			x += sin(anim_time * 50.0) * 3.0
+		draw_set_transform(so + Vector2(x, GROUND - lift), rot)
+		draw_texture_rect(tex, Rect2(-w / 2.0, -h, w, h), false)
+		draw_set_transform(so)
+		if p.state == "rumble":
+			draw_string_outline(ui_font, Vector2(x - 8.0, GROUND - h - 6.0 - lift), "!", HORIZONTAL_ALIGNMENT_LEFT, -1, 44, 10, Color("1b0f1e"))
+			draw_string(ui_font, Vector2(x - 8.0, GROUND - h - 6.0 - lift), "!", HORIZONTAL_ALIGNMENT_LEFT, -1, 44, Color("ff4f6d"))
+		elif cheer and hype > 0.65 and (int(anim_time * 3.0 + p.phase) % 3) == 0:
+			var at := Vector2(x - 42.0, GROUND - h - 6.0 - lift)
 			draw_string_outline(ui_font, at, _t("woo"), HORIZONTAL_ALIGNMENT_LEFT, -1, 24, 8, Color("1b0f1e"))
 			draw_string(ui_font, at, _t("woo"), HORIZONTAL_ALIGNMENT_LEFT, -1, 24, Color("ffd23f"))
+
+
+func _draw_bowls() -> void:
+	for p in crowd:
+		if p.state == "walk" or p.state == "leave":
+			continue
+		draw_texture_rect(art["bowl%d" % p.bowl], Rect2(p.x - 45.0, 536.0, 90, 56), false)
 
 
 func _draw_meter(loud: float) -> void:
@@ -745,12 +910,18 @@ func _draw_meter(loud: float) -> void:
 
 func _draw() -> void:
 	var loud := shown_loud
-	draw_texture_rect(art["bg"], Rect2(Vector2.ZERO, size), false)
+	draw_rect(Rect2(Vector2.ZERO, size), Color("1a0b1d"))
+	draw_set_transform(so)
+	draw_rect(Rect2(-so.x - 2.0, -so.y - 2.0, size.x + 4.0, so.y + 4.0), Color("2a1233"))
+	draw_rect(Rect2(-so.x - 2.0, 718.0, size.x + 4.0, so.y + 4.0), Color("120704"))
+	draw_texture_rect(art["bg"], Rect2(-320, 0, 1920, 720), false)
 	_draw_patrons()
-	draw_texture_rect(art["counter"], Rect2(0, 540, size.x, 180), false)
+	draw_texture_rect(art["counter"], Rect2(-320, 540, 1920, 180), false)
+	_draw_bowls()
 	_draw_card()
 	_draw_hero(loud)
 	_draw_meter(loud)
+	draw_set_transform(Vector2.ZERO)
 	var win := DisplayServer.window_get_size()
 	if win.y > win.x:
 		draw_rect(Rect2(Vector2.ZERO, size), Color(0.1, 0.04, 0.13, 0.94))
