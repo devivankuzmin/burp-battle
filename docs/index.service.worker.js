@@ -4,7 +4,7 @@
 // Incrementing CACHE_VERSION will kick off the install event and force
 // previously cached resources to be updated from the network.
 /** @type {string} */
-const CACHE_VERSION = '1797016920|11306920';
+const CACHE_VERSION = '1797018373|7588523';
 /** @type {string} */
 const CACHE_PREFIX = 'Burp Battle-sw-cache-';
 const CACHE_NAME = CACHE_PREFIX + CACHE_VERSION;

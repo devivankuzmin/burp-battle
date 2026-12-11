@@ -44,7 +44,7 @@ const TEXT := {
 		"enter_name": "TOP 10! Type your name and press ENTER",
 		"board_title": "BAR RECORDS",
 		"anon": "Burper",
-		"b_tap": "TAP TO START", "ios_hint": "iPhone: Share, Add to Home Screen\nthen it opens fullscreen", "rotate": "Rotate your phone", "tap_info": "Allow the microphone when asked",
+		"b_tap": "TAP TO START", "boom": "BOOM!", "ios_hint": "iPhone: Share, Add to Home Screen\nthen it opens fullscreen", "rotate": "Rotate your phone", "tap_info": "Allow the microphone when asked",
 		"b_solo": "SOLO", "b_party": "%d players", "b_mic": "Change mic", "b_lang": "Русский",
 		"b_go": "GO!", "b_next": "Next", "b_menu": "Menu",
 		"record": "NEW RECORD!",
@@ -76,7 +76,7 @@ const TEXT := {
 		"enter_name": "ТОП-10! Введи имя и нажми ENTER",
 		"board_title": "РЕКОРДЫ БАРА",
 		"anon": "Рыгун",
-		"b_tap": "НАЖМИ, ЧТОБЫ НАЧАТЬ", "ios_hint": "iPhone: Поделиться, На экран «Домой»\nи игра откроется на весь экран", "rotate": "Поверни телефон", "tap_info": "Разреши микрофон, когда спросит",
+		"b_tap": "НАЖМИ, ЧТОБЫ НАЧАТЬ", "boom": "БУМ!", "ios_hint": "iPhone: Поделиться, На экран «Домой»\nи игра откроется на весь экран", "rotate": "Поверни телефон", "tap_info": "Разреши микрофон, когда спросит",
 		"b_solo": "ОДИН", "b_party": "%d игрока", "b_mic": "Микрофон", "b_lang": "English",
 		"b_go": "ПОЕХАЛИ!", "b_next": "Дальше", "b_menu": "Меню",
 		"record": "НОВЫЙ РЕКОРД!",
@@ -135,8 +135,19 @@ var so := Vector2.ZERO         # stage offset
 var crowd: Array = []
 var spawn_timer := 2.0
 var cheer_t := 0.0
+var base_so := Vector2.ZERO
+var shake := 0.0
+var shake_off := Vector2.ZERO
+var door_sw := {-1: 0.0, 1: 0.0}
+var fx: Array = []
+var glow: Control
+var glow_tex: GradientTexture2D
+var boom_player: AudioStreamPlayer
 
-const SLOT_X: Array[float] = [98.0, 222.0, 346.0, -26.0, -150.0, 934.0, 1058.0, 1182.0, 1306.0, 1430.0]
+const LEFT_SLOTS: Array[float] = [225.0, 345.0, 465.0]
+const RIGHT_SLOTS: Array[float] = [815.0, 935.0, 1055.0]
+const LANTERNS: Array[float] = [-150.0, 90.0, 330.0, 950.0, 1190.0, 1430.0]
+const BULB_COLORS: Array[Color] = [Color("ffd23f"), Color("ff4f6d"), Color("4fe08a"), Color("3fd8ff"), Color("ff9a3a")]
 const LOOK_COUNT := 12
 const GROUND := 566.0
 const MAX_CROWD := 8
@@ -155,6 +166,8 @@ func _ready() -> void:
 	_build_ui()
 	_load_records()
 	_setup_mic()
+	base_so = ((size - Vector2(1280, 720)) / 2.0).max(Vector2.ZERO).floor()
+	so = base_so
 	_spawn_initial()
 	if OS.has_feature("web"):
 		_enter_intro()
@@ -169,6 +182,26 @@ func _build_ui() -> void:
 	stage = Control.new()
 	stage.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(stage)
+	var grad := Gradient.new()
+	grad.set_color(0, Color(1, 1, 1, 1))
+	grad.set_color(1, Color(1, 1, 1, 0))
+	glow_tex = GradientTexture2D.new()
+	glow_tex.gradient = grad
+	glow_tex.fill = GradientTexture2D.FILL_RADIAL
+	glow_tex.fill_from = Vector2(0.5, 0.5)
+	glow_tex.fill_to = Vector2(1.0, 0.5)
+	glow_tex.width = 256
+	glow_tex.height = 256
+	glow = Control.new()
+	glow.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var glow_mat := CanvasItemMaterial.new()
+	glow_mat.blend_mode = CanvasItemMaterial.BLEND_MODE_ADD
+	glow.material = glow_mat
+	glow.draw.connect(_draw_glow)
+	stage.add_child(glow)
+	boom_player = AudioStreamPlayer.new()
+	boom_player.playback_type = AudioServer.PLAYBACK_TYPE_STREAM
+	add_child(boom_player)
 	ui_font = SystemFont.new()
 	ui_font.font_names = PackedStringArray(["Segoe UI Black", "Arial Black", "Arial"])
 	ui_font.font_weight = 900
@@ -250,10 +283,15 @@ func _setup_mic() -> void:
 # ---------- Main loop ----------
 
 func _process(delta: float) -> void:
-	so = ((size - Vector2(1280, 720)) / 2.0).max(Vector2.ZERO).floor()
+	base_so = ((size - Vector2(1280, 720)) / 2.0).max(Vector2.ZERO).floor()
+	shake = maxf(shake - delta, 0.0)
+	shake_off = Vector2(randf_range(-1.0, 1.0), randf_range(-1.0, 1.0)) * shake * 12.0
+	so = base_so + shake_off
 	stage.position = so
+	glow.queue_redraw()
 	_read_mic(delta)
 	_update_crowd(delta)
+	_update_fx(delta)
 	anim_time += delta
 	_update_hype(delta)
 	_update_buttons()
@@ -388,6 +426,9 @@ func _enter_result() -> void:
 	# Little fanfare, then the burp played back.
 	_beep([523.0, 659.0, 784.0], 0.12)
 	cheer_t = 3.0 if turn_score >= 60.0 else 1.2
+	if turn_score >= 100.0:
+		_confetti(60)
+		_blast_fullest()
 	get_tree().create_timer(0.5).timeout.connect(_play_replay)
 
 
@@ -405,6 +446,7 @@ func _next_turn() -> void:
 func _enter_final() -> void:
 	state = State.FINAL
 	cheer_t = 5.0
+	_confetti(90)
 	if player_count == 1:
 		_enter_solo_final()
 		return
@@ -689,10 +731,12 @@ func _update_hype(delta: float) -> void:
 func _load_art() -> void:
 	var names: Array[String] = ["bg", "counter"]
 	for i in LOOK_COUNT:
-		for frame in ["idle", "cheer", "drink", "eat"]:
+		for frame in ["idle", "cheer", "drink", "eat", "soot"]:
 			names.append("q%d_%s" % [i, frame])
 	for n in 4:
 		names.append("bowl%d" % n)
+	names.append("doorframe")
+	names.append("doorleaf")
 	for i in 4:
 		for mood in ["idle", "ready", "burp"]:
 			names.append("hero%d_%s" % [i, mood])
@@ -748,19 +792,34 @@ func _draw_hero(loud: float) -> void:
 			var r := side * 0.5 + 8.0 + t * 150.0
 			draw_arc(center, r, deg_to_rad(-34), deg_to_rad(34), 24, wave, 11.0 * (1.0 - t) + 3.0, true)
 			draw_arc(center, r, deg_to_rad(146), deg_to_rad(214), 24, wave, 11.0 * (1.0 - t) + 3.0, true)
-	draw_texture_rect(tex, Rect2(center - Vector2(side, side) / 2.0, Vector2(side, side)), false)
+	var k := side / 258.0
+	draw_texture_rect(tex, Rect2(center - Vector2(129.0, 185.0) * k, Vector2(258.0, 300.0) * k), false)
 
 
-# ---------- The crowd: people come in, drink, eat beans, swell up and leave ----------
+# ---------- The crowd: they come through the doors, eat beans, swell up and go BOOM ----------
 
-func _slot_taken(slot: int) -> bool:
+func _door_x(side: int) -> float:
+	return (-base_so.x + 62.0) if side < 0 else (1280.0 + base_so.x - 62.0)
+
+
+func _slots() -> Array[float]:
+	var out: Array[float] = []
+	out.append_array(LEFT_SLOTS)
+	out.append_array(RIGHT_SLOTS)
+	if base_so.x >= 110.0:
+		out.append(105.0)
+		out.append(1175.0)
+	return out
+
+
+func _slot_taken(sx: float) -> bool:
 	for p in crowd:
-		if p.slot == slot:
+		if is_equal_approx(p.sx, sx):
 			return true
 	return false
 
 
-func _spawn_patron(slot: int, instant: bool) -> void:
+func _spawn_patron(sx: float, instant: bool) -> void:
 	var used: Array = []
 	for q in crowd:
 		used.append(q.look)
@@ -769,41 +828,46 @@ func _spawn_patron(slot: int, instant: bool) -> void:
 		if look not in used:
 			break
 		look = randi() % LOOK_COUNT
-	var from_left := SLOT_X[slot] < 640.0
+	var side := -1 if sx < 640.0 else 1
 	crowd.append({
-		"slot": slot, "look": look,
-		"x": SLOT_X[slot] if instant else (-380.0 if from_left else 1660.0),
+		"sx": sx, "side": side, "look": look,
+		"x": sx if instant else _door_x(side),
 		"state": "idle" if instant else "walk",
-		"t": randf_range(0.5, 3.0), "full": randf_range(0.0, 0.3) if instant else 0.0,
-		"bowl": 3, "phase": randf() * 6.0,
+		"t": randf_range(0.5, 3.0), "full": randf_range(0.0, 0.5) if instant else 0.0,
+		"bowl": 3, "phase": randf() * 6.0, "greed": randf_range(0.8, 1.4), "soot": false,
 	})
+	if not instant:
+		door_sw[side] = 1.0
 
 
 func _spawn_initial() -> void:
-	for slot in [0, 1, 2, 5, 6, 7]:
-		if randf() < 0.85:
-			_spawn_patron(slot, true)
+	for sx in _slots():
+		if randf() < 0.7:
+			_spawn_patron(sx, true)
 
 
 func _update_crowd(delta: float) -> void:
 	cheer_t = maxf(cheer_t - delta, 0.0)
+	for side in [-1, 1]:
+		door_sw[side] = maxf(door_sw[side] - delta * 1.2, 0.0)
 	spawn_timer -= delta
 	if spawn_timer <= 0.0:
-		spawn_timer = randf_range(3.0, 7.0)
+		spawn_timer = randf_range(2.5, 6.0)
 		if crowd.size() < MAX_CROWD:
-			var free: Array[int] = []
-			for slot in SLOT_X.size():
-				if not _slot_taken(slot):
-					free.append(slot)
+			var free: Array[float] = []
+			for sx in _slots():
+				if not _slot_taken(sx):
+					free.append(sx)
 			if not free.is_empty():
 				_spawn_patron(free.pick_random(), false)
 	for p in crowd.duplicate():
 		p.t -= delta
+		if p.soot and randf() < delta * 5.0:
+			_smoke(Vector2(p.x, GROUND - 235.0))
 		match p.state:
 			"walk":
-				var target: float = SLOT_X[p.slot]
-				p.x = move_toward(p.x, target, 200.0 * delta)
-				if is_equal_approx(p.x, target):
+				p.x = move_toward(p.x, p.sx, 200.0 * delta)
+				if is_equal_approx(p.x, p.sx):
 					p.state = "idle"
 					p.t = randf_range(0.8, 2.5)
 			"idle":
@@ -811,85 +875,305 @@ func _update_crowd(delta: float) -> void:
 					_next_action(p)
 			"drink":
 				if p.t <= 0.0:
-					p.full = minf(p.full + 0.04, 1.0)
+					p.full = minf(p.full + 0.05 * p.greed, 1.0)
 					p.state = "idle"
 					p.t = randf_range(1.0, 3.0)
 			"eat":
 				if p.t <= 0.0:
 					p.bowl = maxi(p.bowl - 1, 0)
-					p.full = minf(p.full + 0.22, 1.0)
+					p.full = minf(p.full + 0.28 * p.greed, 1.0)
 					p.state = "idle"
-					p.t = randf_range(0.8, 2.2)
+					p.t = randf_range(0.6, 1.8)
 			"rumble":
+				if p.t <= 0.0:
+					# Nothing loud while the microphone is listening: wait for the turn to end.
+					if state == State.BURP or state == State.CALIBRATE:
+						p.t = 0.5
+					else:
+						_pop(p)
+			"dazed":
 				if p.t <= 0.0:
 					p.state = "leave"
 			"leave":
-				var out := -420.0 if SLOT_X[p.slot] < 640.0 else 1700.0
-				p.x = move_toward(p.x, out, 220.0 * delta)
+				var out := _door_x(p.side)
+				p.x = move_toward(p.x, out, 170.0 * delta)
 				if is_equal_approx(p.x, out):
+					door_sw[p.side] = 1.0
 					crowd.erase(p)
 
 
 func _next_action(p: Dictionary) -> void:
 	if p.full >= 1.0:
 		p.state = "rumble"
-		p.t = 1.6
+		p.t = 2.0
 		return
-	if p.bowl == 0 and randf() < 0.35:
+	if p.bowl == 0 and randf() < 0.4:
 		p.bowl = 3
 	var r := randf()
-	if p.bowl > 0 and r < 0.45:
+	if p.bowl > 0 and r < 0.55:
 		p.state = "eat"
-		p.t = 3.4
-	elif r < 0.8:
+		p.t = 3.0
+	elif r < 0.85:
 		p.state = "drink"
 		p.t = 2.2
 	else:
-		p.t = randf_range(1.0, 2.0)
+		p.t = randf_range(0.8, 1.8)
+
+
+func _blast_fullest() -> void:
+	var best: Dictionary = {}
+	for p in crowd:
+		if p.state == "walk" or p.state == "leave" or p.state == "dazed" or p.state == "rumble":
+			continue
+		if p.full >= 0.45 and (best.is_empty() or p.full > best.full):
+			best = p
+	if not best.is_empty():
+		best.full = 1.0
+		best.state = "rumble"
+		best.t = 0.9
+
+
+func _pop(p: Dictionary) -> void:
+	var at := Vector2(p.x, GROUND - 110.0)
+	for i in 28:
+		fx.append({"k": "bean", "x": at.x, "y": at.y, "vx": randf_range(-1.0, 1.0) * 460.0,
+			"vy": randf_range(-1.0, 0.2) * 560.0 - 100.0, "life": randf_range(1.0, 1.7), "max": 1.7,
+			"rot": 0.0, "vr": 0.0, "size": randf_range(4.0, 7.5),
+			"col": Color("8f3b1f") if i % 2 == 0 else Color("b9602c")})
+	for i in 10:
+		_smoke(at + Vector2(randf_range(-40, 40), randf_range(-40, 40)))
+	for i in 9:
+		var ang := TAU * i / 9.0
+		fx.append({"k": "star", "x": at.x, "y": at.y, "vx": cos(ang) * 340.0, "vy": sin(ang) * 340.0 - 200.0,
+			"life": 0.9, "max": 0.9, "rot": randf() * TAU, "vr": randf_range(-6.0, 6.0), "size": randf_range(9.0, 15.0), "col": Color("ffd23f")})
+	fx.append({"k": "ring", "x": at.x, "y": at.y, "vx": 0.0, "vy": 0.0, "life": 0.6, "max": 0.6, "rot": 0.0, "vr": 0.0, "size": 1.0, "col": Color.WHITE})
+	fx.append({"k": "flash", "x": at.x, "y": at.y, "vx": 0.0, "vy": 0.0, "life": 0.45, "max": 0.45, "rot": 0.0, "vr": 0.0, "size": 1.0, "col": Color.WHITE})
+	fx.append({"k": "text", "x": at.x, "y": at.y - 90.0, "vx": 0.0, "vy": -40.0, "life": 1.4, "max": 1.4, "rot": 0.0, "vr": 0.0, "size": 1.0, "col": Color("ffd23f")})
+	shake = 0.6
+	cheer_t = 1.8
+	_boom()
+	p.state = "dazed"
+	p.soot = true
+	p.full = 0.12
+	p.bowl = 0
+	p.t = 2.4
+
+
+func _smoke(at: Vector2) -> void:
+	fx.append({"k": "smoke", "x": at.x, "y": at.y, "vx": randf_range(-30.0, 30.0), "vy": randf_range(-90.0, -40.0),
+		"life": randf_range(0.8, 1.4), "max": 1.4, "rot": 0.0, "vr": 0.0, "size": randf_range(14.0, 26.0), "col": Color.WHITE})
+
+
+func _confetti(count: int) -> void:
+	for i in count:
+		fx.append({"k": "conf", "x": randf_range(-base_so.x, 1280.0 + base_so.x), "y": randf_range(-60.0, 0.0),
+			"vx": randf_range(-60.0, 60.0), "vy": randf_range(120.0, 260.0), "life": randf_range(3.0, 4.5), "max": 4.5,
+			"rot": randf() * TAU, "vr": randf_range(-8.0, 8.0), "size": 1.0, "col": BULB_COLORS[randi() % BULB_COLORS.size()]})
+
+
+func _update_fx(delta: float) -> void:
+	for f in fx.duplicate():
+		f.life -= delta
+		if f.life <= 0.0:
+			fx.erase(f)
+			continue
+		match f.k:
+			"bean", "star":
+				f.vy += 900.0 * delta
+				f.x += f.vx * delta
+				f.y += f.vy * delta
+				f.rot += f.vr * delta
+			"conf":
+				f.x += (f.vx + sin(anim_time * 4.0 + f.rot) * 50.0) * delta
+				f.y += f.vy * delta
+				f.rot += f.vr * delta
+			"smoke", "text":
+				f.x += f.vx * delta
+				f.y += f.vy * delta
+
+
+func _boom() -> void:
+	var rate := 22050
+	var n := int(rate * 0.6)
+	var data := PackedByteArray()
+	data.resize(n * 2)
+	var lp := 0.0
+	for i in n:
+		var t := float(i) / rate
+		var env := exp(-t * 7.0)
+		lp = lerpf(lp, randf_range(-1.0, 1.0), 0.18)
+		var v := (lp * 0.9 + sin(TAU * (70.0 - 40.0 * t) * t) * 0.8) * env
+		data.encode_s16(i * 2, int(clampf(v, -1.0, 1.0) * 30000.0))
+	var wav := AudioStreamWAV.new()
+	wav.format = AudioStreamWAV.FORMAT_16_BITS
+	wav.mix_rate = rate
+	wav.data = data
+	boom_player.stream = wav
+	boom_player.play()
 
 
 func _draw_patrons() -> void:
 	for p in crowd:
 		var moving: bool = p.state == "walk" or p.state == "leave"
-		var cheer: bool = (hype > 0.5 or cheer_t > 0.0) and not moving and p.state != "rumble"
+		var cheer: bool = (hype > 0.5 or cheer_t > 0.0) and not moving and p.state != "rumble" and p.state != "dazed"
 		var frame := "idle"
-		if cheer:
+		if p.soot:
+			frame = "soot"
+		elif cheer:
 			frame = "cheer"
 		elif p.state == "drink" or p.state == "eat":
 			frame = p.state
 		var tex: Texture2D = art["q%d_%s" % [p.look, frame]]
 		var full: float = p.full
-		var w: float = 180.0 * (1.0 + 0.32 * full)
-		var h: float = 243.0 * (1.0 + 0.04 * full)
+		var pulse := 0.03 * sin(anim_time * 18.0) if full > 0.75 else 0.0
+		var w: float = 180.0 * (1.0 + 0.5 * full + pulse)
+		var h: float = 243.0 * (1.0 + 0.06 * full)
 		var x: float = p.x
 		var lift := sin(anim_time * 2.0 + p.phase) * 1.5
 		var rot := 0.0
 		if moving:
 			lift = absf(sin(anim_time * 11.0 + p.phase)) * 9.0
 			rot = sin(anim_time * 11.0 + p.phase) * 0.07
+		elif p.state == "dazed":
+			rot = sin(anim_time * 6.0) * 0.08
 		elif cheer:
 			lift = absf(sin(anim_time * (3.0 + hype * 7.0) + p.phase)) * (6.0 + hype * 26.0)
 		elif p.state == "eat":
 			lift = absf(sin(anim_time * 9.0)) * 3.0
 		elif p.state == "rumble":
-			x += sin(anim_time * 50.0) * 3.0
+			x += sin(anim_time * 60.0) * (2.0 + 5.0 * clampf(1.0 - p.t / 2.0, 0.0, 1.0))
+		var heat := clampf((full - 0.35) / 0.65, 0.0, 1.0)
+		var tint := Color(1.0, 1.0 - 0.55 * heat, 1.0 - 0.6 * heat)
 		draw_set_transform(so + Vector2(x, GROUND - lift), rot)
-		draw_texture_rect(tex, Rect2(-w / 2.0, -h, w, h), false)
+		draw_texture_rect(tex, Rect2(-w / 2.0, -h, w, h), false, tint)
 		draw_set_transform(so)
-		if p.state == "rumble":
-			draw_string_outline(ui_font, Vector2(x - 8.0, GROUND - h - 6.0 - lift), "!", HORIZONTAL_ALIGNMENT_LEFT, -1, 44, 10, Color("1b0f1e"))
-			draw_string(ui_font, Vector2(x - 8.0, GROUND - h - 6.0 - lift), "!", HORIZONTAL_ALIGNMENT_LEFT, -1, 44, Color("ff4f6d"))
-		elif cheer and hype > 0.65 and (int(anim_time * 3.0 + p.phase) % 3) == 0:
-			var at := Vector2(x - 42.0, GROUND - h - 6.0 - lift)
+		if full >= 0.3 and not moving and p.state != "dazed":
+			var gw := 62.0
+			var gy := GROUND - h - 30.0 - lift
+			var gcol := Color("4fe08a").lerp(Color("ffd23f"), clampf(full / 0.5, 0.0, 1.0))
+			gcol = gcol.lerp(Color("ff3b4f"), clampf((full - 0.5) / 0.5, 0.0, 1.0))
+			draw_rect(Rect2(x - gw / 2.0 - 3.0, gy - 3.0, gw + 6.0, 14.0), Color("1b0f1e"))
+			draw_rect(Rect2(x - gw / 2.0, gy, gw * full, 8.0), gcol)
+			if full > 0.85 and int(anim_time * 6.0) % 2 == 0:
+				draw_string_outline(ui_font, Vector2(x - 8.0, gy - 8.0), "!", HORIZONTAL_ALIGNMENT_LEFT, -1, 40, 10, Color("1b0f1e"))
+				draw_string(ui_font, Vector2(x - 8.0, gy - 8.0), "!", HORIZONTAL_ALIGNMENT_LEFT, -1, 40, Color("ff3b4f"))
+		if cheer and hype > 0.65 and (int(anim_time * 3.0 + p.phase) % 3) == 0:
+			var at := Vector2(x - 42.0, GROUND - h - 36.0 - lift)
 			draw_string_outline(ui_font, at, _t("woo"), HORIZONTAL_ALIGNMENT_LEFT, -1, 24, 8, Color("1b0f1e"))
 			draw_string(ui_font, at, _t("woo"), HORIZONTAL_ALIGNMENT_LEFT, -1, 24, Color("ffd23f"))
 
 
 func _draw_bowls() -> void:
 	for p in crowd:
-		if p.state == "walk" or p.state == "leave":
+		if p.state == "walk" or p.state == "leave" or p.state == "dazed":
 			continue
 		draw_texture_rect(art["bowl%d" % p.bowl], Rect2(p.x - 45.0, 536.0, 90, 56), false)
+
+
+func _draw_doors(front: bool) -> void:
+	for side in [-1, 1]:
+		var cx := _door_x(side)
+		if not front:
+			draw_texture_rect(art["doorframe"], Rect2(cx - 62.0, 316.0, 124, 250), false)
+			continue
+		var sw: float = door_sw[side]
+		var open_amount := clampf(sin(sw * PI * 3.0), 0.0, 1.0) if sw > 0.0 else 0.0
+		var lw := 56.0 * (1.0 - 0.8 * open_amount)
+		draw_texture_rect(art["doorleaf"], Rect2(cx - 56.0, 400.0, lw, 154), false)
+		draw_texture_rect(art["doorleaf"], Rect2(cx + 56.0, 400.0, -lw, 154), false)
+
+
+func _draw_string_lights() -> void:
+	var idx := 0
+	for seg in [[-base_so.x - 40.0, 330.0], [950.0, 1280.0 + base_so.x + 40.0]]:
+		var x0: float = seg[0]
+		var x1: float = seg[1]
+		var prev := Vector2(x0, 38.0)
+		var x := x0
+		while x <= x1:
+			var pt := Vector2(x, 38.0 + 20.0 * sin(PI * fmod(x - x0, 220.0) / 220.0))
+			draw_line(prev, pt, Color("1a0f0a"), 2.0)
+			prev = pt
+			x += 11.0
+		var bx := x0 + 22.0
+		while bx < x1:
+			var bp := Vector2(bx, 38.0 + 20.0 * sin(PI * fmod(bx - x0, 220.0) / 220.0) + 7.0)
+			var col := _bulb_color(idx)
+			draw_circle(bp, 7.0, Color("1b0f1e"))
+			draw_circle(bp, 5.5, col)
+			draw_circle(bp + Vector2(-1.5, -2.0), 1.8, Color(1, 1, 1, 0.8 * col.a))
+			bx += 44.0
+			idx += 1
+
+
+func _bulb_color(idx: int) -> Color:
+	var base := BULB_COLORS[idx % BULB_COLORS.size()]
+	var lit := sin(anim_time * 3.5 - idx * 0.6) > -0.15
+	if hype > 0.55 or cheer_t > 0.0:
+		lit = sin(anim_time * 9.0 + idx * 1.3) > -0.55
+	return Color(base, 1.0) if lit else Color(base.darkened(0.7), 0.5)
+
+
+func _draw_glow() -> void:
+	var t := anim_time
+	var boost := 0.5 + 0.35 * hype + (0.2 if cheer_t > 0.0 else 0.0)
+	for x in LANTERNS:
+		var fl := 0.88 + 0.08 * sin(t * 13.0 + x) + 0.04 * sin(t * 29.0 + x * 2.0)
+		var r := 170.0 * fl * (0.9 + 0.3 * hype)
+		glow.draw_texture_rect(glow_tex, Rect2(Vector2(x, 130.0) - Vector2(r, r), Vector2(r, r) * 2.0), false, Color(1.0, 0.7, 0.3, boost * fl))
+	var idx := 0
+	for seg in [[-base_so.x - 40.0, 330.0], [950.0, 1280.0 + base_so.x + 40.0]]:
+		var x0: float = seg[0]
+		var x1: float = seg[1]
+		var bx := x0 + 22.0
+		while bx < x1:
+			var col := _bulb_color(idx)
+			if col.a > 0.9:
+				var bp := Vector2(bx, 38.0 + 20.0 * sin(PI * fmod(bx - x0, 220.0) / 220.0) + 7.0)
+				glow.draw_texture_rect(glow_tex, Rect2(bp - Vector2(34, 34), Vector2(68, 68)), false, Color(col, 0.55))
+			bx += 44.0
+			idx += 1
+	var spot := 0.07 + 0.12 * hype + (0.2 * shown_loud if state == State.BURP else 0.0)
+	glow.draw_polygon(PackedVector2Array([Vector2(600, 40), Vector2(680, 40), Vector2(790, 566), Vector2(490, 566)]),
+		PackedColorArray([Color(1, 0.95, 0.75, spot), Color(1, 0.95, 0.75, spot), Color(1, 0.9, 0.6, spot * 0.15), Color(1, 0.9, 0.6, spot * 0.15)]))
+	if state == State.BURP and level_db > threshold_db:
+		var r2 := 150.0 + 90.0 * shown_loud
+		glow.draw_texture_rect(glow_tex, Rect2(Vector2(640, 468) - Vector2(r2, r2), Vector2(r2, r2) * 2.0), false, Color(0.6, 1.0, 0.3, 0.25 * shown_loud))
+	for f in fx:
+		if f.k == "flash":
+			var a: float = clampf(f.life / f.max, 0.0, 1.0)
+			var r3 := 260.0 * (1.5 - a)
+			glow.draw_texture_rect(glow_tex, Rect2(Vector2(f.x, f.y) - Vector2(r3, r3), Vector2(r3, r3) * 2.0), false, Color(1.0, 0.85, 0.5, a * 0.9))
+
+
+func _draw_fx() -> void:
+	for f in fx:
+		var a: float = clampf(f.life / f.max, 0.0, 1.0)
+		var pos := Vector2(f.x, f.y)
+		match f.k:
+			"bean":
+				draw_circle(pos, f.size + 1.5, Color("2e1a12"))
+				draw_circle(pos, f.size, f.col)
+			"smoke":
+				draw_circle(pos, f.size * (1.8 - a), Color(0.35, 0.35, 0.38, a * 0.7))
+			"star":
+				var pts := PackedVector2Array()
+				for i in 8:
+					var rr: float = f.size if i % 2 == 0 else f.size * 0.4
+					pts.append(pos + Vector2(cos(f.rot + i * PI / 4.0), sin(f.rot + i * PI / 4.0)) * rr)
+				draw_colored_polygon(pts, Color(f.col, a))
+			"ring":
+				draw_arc(pos, (1.0 - a) * 240.0 + 20.0, 0.0, TAU, 48, Color(1, 0.9, 0.5, a), 12.0 * a + 2.0)
+			"text":
+				var fs := int(54.0 * (1.0 + 0.4 * (1.0 - a)))
+				var tx := _t("boom")
+				var tw := ui_font.get_string_size(tx, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
+				draw_string_outline(ui_font, pos - Vector2(tw / 2.0, 0.0), tx, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, 14, Color(0.1, 0.05, 0.07, a))
+				draw_string(ui_font, pos - Vector2(tw / 2.0, 0.0), tx, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(1.0, 0.85, 0.2, a))
+			"conf":
+				draw_set_transform(so + pos, f.rot)
+				draw_rect(Rect2(-5, -3, 10, 6), f.col)
+				draw_set_transform(so)
 
 
 func _draw_meter(loud: float) -> void:
@@ -912,14 +1196,18 @@ func _draw() -> void:
 	var loud := shown_loud
 	draw_rect(Rect2(Vector2.ZERO, size), Color("1a0b1d"))
 	draw_set_transform(so)
-	draw_rect(Rect2(-so.x - 2.0, -so.y - 2.0, size.x + 4.0, so.y + 4.0), Color("2a1233"))
-	draw_rect(Rect2(-so.x - 2.0, 718.0, size.x + 4.0, so.y + 4.0), Color("120704"))
+	draw_rect(Rect2(-so.x - 20.0, -so.y - 20.0, size.x + 40.0, so.y + 20.0), Color("3d2012"))
+	draw_rect(Rect2(-so.x - 20.0, 716.0, size.x + 40.0, so.y + 40.0), Color("120704"))
 	draw_texture_rect(art["bg"], Rect2(-320, 0, 1920, 720), false)
+	_draw_string_lights()
+	_draw_doors(false)
 	_draw_patrons()
+	_draw_doors(true)
 	draw_texture_rect(art["counter"], Rect2(-320, 540, 1920, 180), false)
 	_draw_bowls()
 	_draw_card()
 	_draw_hero(loud)
+	_draw_fx()
 	_draw_meter(loud)
 	draw_set_transform(Vector2.ZERO)
 	var win := DisplayServer.window_get_size()
