@@ -51,7 +51,7 @@ const TEXT := {
 		"solo_final": "Total: %d\nBest total: %d\nBest single burp: %d\n",
 		"solo_title": "YOUR SCORE: %d",
 		"new_best": "NEW BEST TOTAL!",
-		"best_line": "Record burp: %d   Record total: %d",
+		"best_line": "Best burp: %d   Best total: %d",
 	},
 	"ru": {
 		"title": "БИТВА ОТРЫЖЕК",
@@ -83,7 +83,7 @@ const TEXT := {
 		"solo_final": "Сумма: %d\nЛучшая сумма: %d\nЛучшая отрыжка: %d\n",
 		"solo_title": "ТВОЙ СЧЁТ: %d",
 		"new_best": "НОВЫЙ ЛУЧШИЙ СЧЁТ!",
-		"best_line": "Рекорд отрыжки: %d   Рекорд суммы: %d",
+		"best_line": "Лучшая отрыжка: %d   Лучшая сумма: %d",
 	},
 }
 
